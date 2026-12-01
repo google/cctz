@@ -96,10 +96,9 @@ cc_library(
 )
 
 cc_library(
-    name = "test_zoneinfo_env",
+    name = "testdata_env",
     testonly = True,
-    srcs = ["src/test_zoneinfo_env.cc"],
-    data = [":zoneinfo"],
+    srcs = ["src/testdata_env.cc"],
     visibility = ["//visibility:private"],
     alwayslink = True,
 )
@@ -119,9 +118,10 @@ cc_test(
     name = "time_zone_format_test",
     size = "small",
     srcs = ["src/time_zone_format_test.cc"],
+    data = [":zoneinfo"],
     deps = [
         ":civil_time",
-        ":test_zoneinfo_env",
+        ":testdata_env",
         ":time_zone",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
@@ -135,10 +135,11 @@ cc_test(
         "src/time_zone_lookup_test.cc",
         "src/tzfile.h",
     ],
+    data = [":zoneinfo"],
     deps = [
         ":civil_time",
         ":test_time_zone_names",
-        ":test_zoneinfo_env",
+        ":testdata_env",
         ":time_zone",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
@@ -166,13 +167,14 @@ cc_test(
         "src/time_zone_info.h",
         "src/tzfile.h",
     ],
+    data = [":zoneinfo"],
     tags = [
         "fuzztest",
     ],
     deps = [
         ":civil_time",
         ":test_time_zone_names",
-        ":test_zoneinfo_env",
+        ":testdata_env",
         ":time_zone",
         "@fuzztest//fuzztest",
         "@fuzztest//fuzztest:fuzztest_gtest_main",
@@ -206,12 +208,13 @@ cc_test(
         "src/time_zone_info.h",
         "src/tzfile.h",
     ],
+    data = [":zoneinfo"],
     linkstatic = 1,
     tags = ["benchmark"],
     deps = [
         ":civil_time",
         ":test_time_zone_names",
-        ":test_zoneinfo_env",
+        ":testdata_env",
         ":time_zone",
         "@google_benchmark//:benchmark_main",
     ],
