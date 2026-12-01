@@ -451,15 +451,32 @@ inline bool IsPathSeparator(char c) {
 #endif
 }
 
-// Returns true if the zone name starting at pos contains an unsafe path.
+// Returns true if the zone name starting at pos contains an unsafe or
+// non-canonical path (empty, embedded NUL, "." or ".." components,
+// redundant path separators, or a trailing separator).
 bool UnsafePath(const std::string& name, std::size_t pos) {
-  // Path traversal: a ".." component that is at the beginning or preceded
-  // by a separator, and at the end or followed by a separator.
-  for (auto i = pos; (i = name.find("..", i)) != std::string::npos; i += 2) {
-    if ((i == pos || IsPathSeparator(name[i - 1])) &&
-        (i == name.size() - 2 || IsPathSeparator(name[i + 2]))) {
-      return true;
+  if (pos >= name.size()) return true;
+  if (name.find('\0', pos) != std::string::npos) return true;
+
+  // Allow a single leading '/' for absolute paths (e.g., "/etc/localtime").
+  std::size_t p = pos;
+  if (name[p] == '/') {
+    ++p;
+    if (p == name.size()) return true;
+  }
+
+  while (p < name.size()) {
+    std::size_t sep = p;
+    while (sep < name.size() && !IsPathSeparator(name[sep])) {
+      ++sep;
     }
+    const std::size_t len = sep - p;
+    if (len == 0) return true;  // consecutive separators or leading '\'
+    if (len == 1 && name[p] == '.') return true;
+    if (len == 2 && name[p] == '.' && name[p + 1] == '.') return true;
+    if (sep == name.size()) break;
+    if (sep + 1 == name.size()) return true;  // trailing separator
+    p = sep + 1;
   }
   return false;
 }
@@ -547,6 +564,11 @@ std::unique_ptr<ZoneInfoSource> AndroidZoneInfoSource::Open(
     const std::string& name) {
   // Use of the "file:" prefix is intended for testing purposes only.
   const std::size_t pos = (name.compare(0, 5, "file:") == 0) ? 5 : 0;
+
+  // Reject unsafe or non-canonical paths (e.g., embedded NUL bytes).
+  if (UnsafePath(name, pos)) {
+    return nullptr;
+  }
 
   // See Android's libc/tzcode/bionic.cpp for additional information.
   for (const char* tzdata : {"/apex/com.android.tzdata/etc/tz/tzdata",

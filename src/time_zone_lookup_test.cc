@@ -223,6 +223,61 @@ TEST(TimeZone, Failures) {
   EXPECT_FALSE(load_time_zone("file:/dev/stdin", &tz));
   EXPECT_FALSE(load_time_zone("file:/tmp", &tz));
 #endif
+
+  // Reject "." components (non-canonical paths that would pollute the cache).
+  EXPECT_FALSE(load_time_zone(".", &tz));
+  EXPECT_FALSE(load_time_zone("./UTC", &tz));
+  EXPECT_FALSE(load_time_zone("././UTC", &tz));
+  EXPECT_FALSE(load_time_zone("./America/Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America/./Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America/Los_Angeles/.", &tz));
+  EXPECT_FALSE(load_time_zone("file:./UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America/./Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("/etc/./localtime", &tz));
+
+  // Reject redundant, lone, and trailing separators, and empty "file:" paths.
+  EXPECT_FALSE(load_time_zone("/", &tz));
+  EXPECT_FALSE(load_time_zone("//UTC", &tz));
+  EXPECT_FALSE(load_time_zone("///UTC", &tz));
+  EXPECT_FALSE(load_time_zone("America//Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America///Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America/Los_Angeles/", &tz));
+  EXPECT_FALSE(load_time_zone("file:", &tz));
+  EXPECT_FALSE(load_time_zone("file:/", &tz));
+  EXPECT_FALSE(load_time_zone("file://UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America//Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("/etc//localtime", &tz));
+
+#if defined(_WIN32)
+  EXPECT_FALSE(load_time_zone("file:.\\UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America\\.\\Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("file:America\\\\Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("file:America/\\Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("file:\\UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America\\Los_Angeles\\", &tz));
+#endif
+
+  // Reject embedded NUL bytes in zone names.
+  EXPECT_FALSE(load_time_zone(std::string("UTC\0", 4), &tz));
+  EXPECT_FALSE(load_time_zone(std::string("UTC\0extra", 9), &tz));
+  EXPECT_FALSE(
+      load_time_zone(std::string("America/Los_Angeles\0extra", 25), &tz));
+  EXPECT_FALSE(
+      load_time_zone(std::string("file:America/Los_Angeles\0extra", 30), &tz));
+
+  // Reject unsupported "libc:" zone names, while allowing "UTC" and "localtime".
+  EXPECT_FALSE(load_time_zone("libc:", &tz));
+  EXPECT_FALSE(load_time_zone("libc:invalid", &tz));
+  EXPECT_FALSE(load_time_zone("libc:GMT", &tz));
+  EXPECT_FALSE(load_time_zone("libc:UTC0", &tz));
+  EXPECT_FALSE(load_time_zone("libc:localtime2", &tz));
+  EXPECT_FALSE(load_time_zone(std::string("libc:UTC\0extra", 14), &tz));
+  EXPECT_FALSE(load_time_zone(std::string("libc:localtime\0extra", 20), &tz));
+  EXPECT_TRUE(load_time_zone("libc:UTC", &tz));
+  EXPECT_TRUE(load_time_zone("libc:localtime", &tz));
+
+  // Valid canonical "file:" zone still loads.
+  EXPECT_TRUE(load_time_zone("file:America/Los_Angeles", &tz));
 }
 
 TEST(TimeZone, Equality) {
