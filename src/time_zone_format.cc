@@ -349,7 +349,7 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
 
   // Maintain three, disjoint subsequences that span format.
   //   [format.begin() ... pending) : already formatted into result
-  //   [pending ... cur) : formatting pending, but no special cases
+  //   [pending ... cur) : formatting pending, but no internal cases
   //   [cur ... format.end()) : unexamined
   // Initially, everything is in the unexamined part.
   const char* pending = format.data();
@@ -361,14 +361,20 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
     const char* start = cur;
     while (cur != end && *cur != '%') {
       if (*cur++ == '\0') {
-        FormatTM(&result, std::string(pending, cur - 1), tm);
+        if (pending != cur - 1) {
+          FormatTM(&result, std::string(pending, cur - 1), tm);
+        }
         result.push_back('\0');
         pending = start = cur;
       }
     }
 
-    // Format any previously unhandled specifier and new ordinary text.
-    FormatTM(&result, std::string(pending, cur), tm);
+    // Format any previously unhandled specifier, or copy out ordinary text.
+    if (pending != start) {
+      FormatTM(&result, std::string(pending, cur), tm);
+    } else if (cur != start) {
+      result.append(pending, cur);
+    }
     pending = start = cur;
 
     // Span the sequential percent signs.
@@ -571,7 +577,9 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
   }
 
   // Formats any remaining data.
-  FormatTM(&result, std::string(pending, end), tm);
+  if (pending != end) {
+    FormatTM(&result, std::string(pending, end), tm);
+  }
 
   return result;
 }
