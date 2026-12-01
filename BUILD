@@ -81,12 +81,26 @@ cc_library(
 
 ### tests
 
+filegroup(
+    name = "zoneinfo",
+    srcs = glob(["testdata/zoneinfo/**"]),
+    visibility = ["//visibility:private"],
+)
+
 cc_library(
     name = "test_time_zone_names",
     testonly = True,
     srcs = ["src/test_time_zone_names.cc"],
     hdrs = ["src/test_time_zone_names.h"],
     visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "testdata_env",
+    testonly = True,
+    srcs = ["src/testdata_env.cc"],
+    visibility = ["//visibility:private"],
+    alwayslink = True,
 )
 
 cc_test(
@@ -104,8 +118,10 @@ cc_test(
     name = "time_zone_format_test",
     size = "small",
     srcs = ["src/time_zone_format_test.cc"],
+    data = [":zoneinfo"],
     deps = [
         ":civil_time",
+        ":testdata_env",
         ":time_zone",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
@@ -119,9 +135,11 @@ cc_test(
         "src/time_zone_lookup_test.cc",
         "src/tzfile.h",
     ],
+    data = [":zoneinfo"],
     deps = [
         ":civil_time",
         ":test_time_zone_names",
+        ":testdata_env",
         ":time_zone",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
@@ -149,12 +167,14 @@ cc_test(
         "src/time_zone_info.h",
         "src/tzfile.h",
     ],
+    data = [":zoneinfo"],
     tags = [
         "fuzztest",
     ],
     deps = [
         ":civil_time",
         ":test_time_zone_names",
+        ":testdata_env",
         ":time_zone",
         "@fuzztest//fuzztest",
         "@fuzztest//fuzztest:fuzztest_gtest_main",
@@ -188,11 +208,13 @@ cc_test(
         "src/time_zone_info.h",
         "src/tzfile.h",
     ],
+    data = [":zoneinfo"],
     linkstatic = 1,
     tags = ["benchmark"],
     deps = [
         ":civil_time",
         ":test_time_zone_names",
+        ":testdata_env",
         ":time_zone",
         "@google_benchmark//:benchmark_main",
     ],
