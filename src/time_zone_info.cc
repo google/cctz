@@ -420,7 +420,7 @@ inline FilePtr FOpen(const char* path) {
     // Reason API (NSPrivacyAccessedAPICategoryFileTimestamp) scanner.
     // Security implications of skipping this check on Apple platforms:
     //   - FIFO hangs are mitigated by O_NONBLOCK
-    //   - Path traversal is handled by UnsafePath()
+    //   - Path traversal is handled by SafePath()
     //   - /usr/share/zoneinfo is a read-only system volume on iOS
     // On general POSIX operating systems, the check remains as
     // defense-in-depth.
@@ -451,17 +451,33 @@ inline bool IsPathSeparator(char c) {
 #endif
 }
 
-// Returns true if the zone name starting at pos contains an unsafe path.
-bool UnsafePath(const std::string& name, std::size_t pos) {
-  // Path traversal: a ".." component that is at the beginning or preceded
-  // by a separator, and at the end or followed by a separator.
-  for (auto i = pos; (i = name.find("..", i)) != std::string::npos; i += 2) {
-    if ((i == pos || IsPathSeparator(name[i - 1])) &&
-        (i == name.size() - 2 || IsPathSeparator(name[i + 2]))) {
-      return true;
-    }
+// Returns true if the zone name starting at pos is a safe, canonical path
+// (non-empty, no embedded NUL, no "." or ".." components, no redundant path
+// separators, and no trailing separator).
+bool SafePath(const std::string& name, std::size_t pos) {
+  if (pos >= name.size()) return false;
+
+  // Allow a single leading '/' for absolute paths (e.g., "/etc/localtime").
+  if (name[pos] == '/') {
+    ++pos;
+    if (pos == name.size()) return false;
   }
-  return false;
+
+  while (pos != name.size()) {
+    std::size_t sep = pos;
+    while (sep != name.size() && !IsPathSeparator(name[sep])) {
+      if (name[sep] == '\0') return false;
+      ++sep;
+    }
+    const std::size_t len = sep - pos;
+    if (len == 0) return false;  // consecutive separators or leading '\'
+    if (len == 1 && name[pos] == '.') return false;
+    if (len == 2 && name[pos] == '.' && name[pos + 1] == '.') return false;
+    if (sep == name.size()) break;
+    if (sep + 1 == name.size()) return false;  // trailing separator
+    pos = sep + 1;
+  }
+  return true;
 }
 
 // A stdio(3)-backed implementation of ZoneInfoSource.
@@ -502,7 +518,7 @@ std::unique_ptr<ZoneInfoSource> FileZoneInfoSource::Open(
   const std::size_t pos = (name.compare(0, 5, "file:") == 0) ? 5 : 0;
 
   // Reject unsafe paths (e.g., "../../etc/passwd").
-  if (UnsafePath(name, pos)) {
+  if (!SafePath(name, pos)) {
     return nullptr;
   }
 
@@ -547,6 +563,11 @@ std::unique_ptr<ZoneInfoSource> AndroidZoneInfoSource::Open(
     const std::string& name) {
   // Use of the "file:" prefix is intended for testing purposes only.
   const std::size_t pos = (name.compare(0, 5, "file:") == 0) ? 5 : 0;
+
+  // Reject unsafe or non-canonical paths (e.g., embedded NUL bytes).
+  if (!SafePath(name, pos)) {
+    return nullptr;
+  }
 
   // See Android's libc/tzcode/bionic.cpp for additional information.
   for (const char* tzdata : {"/apex/com.android.tzdata/etc/tz/tzdata",
@@ -616,7 +637,7 @@ std::unique_ptr<ZoneInfoSource> FuchsiaZoneInfoSource::Open(
   const std::size_t pos = (name.compare(0, 5, "file:") == 0) ? 5 : 0;
 
   // Reject unsafe paths (e.g., "../../etc/passwd").
-  if (UnsafePath(name, pos)) {
+  if (!SafePath(name, pos)) {
     return nullptr;
   }
 
