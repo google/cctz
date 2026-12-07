@@ -458,12 +458,13 @@ bool SafePath(const std::string& name, std::size_t pos) {
   if (pos >= name.size()) return false;
 
   // Allow a single leading '/' for absolute paths (e.g., "/etc/localtime").
+  // Callers only treat '/' as absolute, so reject a leading '\' on Windows.
   if (name[pos] == '/') {
     ++pos;
     if (pos == name.size()) return false;
   }
 
-  while (pos != name.size()) {
+  for (;;) {
     std::size_t sep = pos;
     while (sep != name.size() && !IsPathSeparator(name[sep])) {
       if (name[sep] == '\0') return false;
