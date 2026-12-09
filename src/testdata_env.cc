@@ -20,12 +20,12 @@
 #include <fstream>
 #include <string>
 
-#if defined(_WIN32)
-#include <io.h>
-#else
+#if !defined(_WIN32)
 #include <stdlib.h>
-#include <unistd.h>
 #endif
+
+#include "cctz/time_zone.h"
+#include "time_zone_impl.h"
 
 namespace cctz {
 
@@ -46,18 +46,11 @@ bool GetEnv(const char* name, std::string* out) {
 #endif
 }
 
-bool PathExists(const std::string& path) {
-#if defined(_MSC_VER)
-  return ::_access_s(path.c_str(), 0) == 0;
-#elif defined(_WIN32)
-  return ::_access(path.c_str(), 0) == 0;
-#else
-  return ::access(path.c_str(), F_OK) == 0;
-#endif
-}
-
 void SetEnvIfAbsent(const char* name, const std::string& value) {
 #if defined(_WIN32)
+  // _putenv_s unconditionally overwrites, so preserve any existing value
+  // (e.g., from `bazel test --test_env=VAR=...`).
+  if (GetEnv(name, nullptr)) return;
   (void)_putenv_s(name, value.c_str());
 #else
   (void)::setenv(name, value.c_str(), 0);
@@ -65,12 +58,8 @@ void SetEnvIfAbsent(const char* name, const std::string& value) {
 }
 
 // Sets `env_var` to the runtime path of `testdata_subdir` (e.g.
-// "testdata/zoneinfo") if `env_var` is not already set and `testdata_subdir`
-// is present in this test's runfiles.
+// "testdata/zoneinfo") if `env_var` is not already set.
 void InitTestdataEnv(const char* env_var, const std::string& testdata_subdir) {
-  // Honor any explicit override (e.g., from `bazel test --test_env=VAR=...`).
-  if (GetEnv(env_var, nullptr)) return;
-
   // Bazel sets TEST_SRCDIR to the root of the runfiles tree for `bazel test`.
   std::string srcdir;
   if (!GetEnv("TEST_SRCDIR", &srcdir) || srcdir.empty()) return;
@@ -123,12 +112,9 @@ void InitTestdataEnv(const char* env_var, const std::string& testdata_subdir) {
       }
     }
   } else {
-    const std::string candidate =
-        workspace.empty() ? testdata_subdir
-                          : srcdir + "/" + workspace + "/" + testdata_subdir;
-    if (PathExists(candidate)) {
-      resolved_dir = candidate;
-    }
+    resolved_dir = workspace.empty()
+                       ? testdata_subdir
+                       : srcdir + "/" + workspace + "/" + testdata_subdir;
   }
 
   if (!resolved_dir.empty()) {
@@ -138,9 +124,7 @@ void InitTestdataEnv(const char* env_var, const std::string& testdata_subdir) {
 
 struct TestdataEnvInitializer {
   TestdataEnvInitializer() {
-    // Map environment variables to their runfiles subdirectories. An entry
-    // only takes effect when that subdirectory is present in the test's `data`
-    // dependencies and the variable is not already set.
+    // Map environment variables to their runfiles subdirectories.
     const struct {
       const char* env_var;
       const char* testdata_subdir;
@@ -150,6 +134,9 @@ struct TestdataEnvInitializer {
     for (const auto& m : mappings) {
       InitTestdataEnv(m.env_var, m.testdata_subdir);
     }
+    // Clear any time zones that may have been loaded and cached by an earlier
+    // global initializer before TZDIR was set.
+    time_zone::Impl::ClearTimeZoneMapTestOnly();
   }
 } testdata_env_initializer;
 
