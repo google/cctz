@@ -82,7 +82,7 @@ cc_library(
 ### tests
 
 filegroup(
-    name = "zoneinfo",
+    name = "testdata",
     srcs = glob(["testdata/zoneinfo/**"]),
     visibility = ["//visibility:private"],
 )
@@ -105,7 +105,7 @@ cc_library(
         "src/time_zone_info.h",
         "src/tzfile.h",
     ],
-    data = [":zoneinfo"],
+    data = [":testdata"],
     visibility = ["//visibility:private"],
     deps = [
         ":civil_time",
