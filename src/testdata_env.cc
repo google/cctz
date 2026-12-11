@@ -53,7 +53,7 @@ void SetEnvIfAbsent(const char* name, const std::string& value) {
   if (GetEnv(name, nullptr)) return;
   (void)_putenv_s(name, value.c_str());
 #else
-  (void)::setenv(name, value.c_str(), 0);
+  (void)setenv(name, value.c_str(), 0);
 #endif
 }
 
@@ -88,15 +88,19 @@ void InitTestdataEnv(const char* env_var, const std::string& testdata_subdir) {
     const std::string dir_prefix = workspace + "/" + testdata_subdir;
     std::ifstream manifest(manifest_path);
     for (std::string line; std::getline(manifest, line);) {
+      // Strip trailing CR from CRLF Windows line endings.
       if (!line.empty() && line.back() == '\r') line.pop_back();
+      // Skip entries outside "<workspace>/<testdata_subdir>".
       if (line.compare(0, dir_prefix.size(), dir_prefix) != 0 ||
           line.size() <= dir_prefix.size()) {
         continue;
       }
       if (line[dir_prefix.size()] == ' ') {
+        // Direct directory entry: "<dir_prefix> <real_dir>".
         resolved_dir = line.substr(dir_prefix.size() + 1);
         if (!resolved_dir.empty()) break;
       } else if (line[dir_prefix.size()] == '/') {
+        // File entry "<dir_prefix>/<rel> <real_dir>/<rel>": strip "/<rel>".
         const std::string::size_type space =
             line.find(' ', dir_prefix.size() + 1);
         if (space == std::string::npos) continue;
