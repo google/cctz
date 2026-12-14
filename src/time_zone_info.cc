@@ -394,14 +394,18 @@ bool TimeZoneInfo::ExtendTransitions() {
 
 namespace {
 
-using FilePtr = std::unique_ptr<FILE, int(*)(FILE*)>;
+struct FileCloser {
+  void operator()(FILE* fp) const { std::fclose(fp); }
+};
+
+using FilePtr = std::unique_ptr<FILE, FileCloser>;
 
 // fopen(3) adaptor for reading zoneinfo files (read-only binary mode).
 inline FilePtr FOpen(const char* path) {
 #if defined(_MSC_VER)
   FILE* fp;
   if (fopen_s(&fp, path, "rb") != 0) fp = nullptr;
-  return FilePtr(fp, fclose);
+  return FilePtr(fp);
 #else
   // Open non-blocking and verify the target is a regular file before handing it
   // to stdio. Zone names are potentially attacker-controlled, and a plain
@@ -433,11 +437,11 @@ inline FilePtr FOpen(const char* path) {
 #endif
     if (is_regular(fd)) {
       FILE* fp = fdopen(fd, "rb");
-      if (fp != nullptr) return FilePtr(fp, std::fclose);
+      if (fp != nullptr) return FilePtr(fp);
     }
     close(fd);
   }
-  return FilePtr(nullptr, std::fclose);
+  return nullptr;
 #endif
 }
 
