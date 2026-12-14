@@ -867,7 +867,10 @@ bool TimeZoneInfo::Load(ZoneInfoSource* zip) {
     if (get_char(zip) != '\n')
       return false;
     for (int c = get_char(zip); c != '\n'; c = get_char(zip)) {
-      if (c == EOF)
+      // RFC 9636 says the TZ string "MUST NOT contain NUL octets", and
+      // ParsePosixSpec() reads the spec as a C string, so an embedded NUL
+      // would hide the rest of the rule rather than reject the data.
+      if (c == EOF || c == '\0')
         return false;
       future_spec_.push_back(static_cast<char>(c));
     }
