@@ -394,14 +394,18 @@ bool TimeZoneInfo::ExtendTransitions() {
 
 namespace {
 
-using FilePtr = std::unique_ptr<FILE, int(*)(FILE*)>;
+struct FileCloser {
+  void operator()(FILE* fp) const { std::fclose(fp); }
+};
+
+using FilePtr = std::unique_ptr<FILE, FileCloser>;
 
 // fopen(3) adaptor for reading zoneinfo files (read-only binary mode).
 inline FilePtr FOpen(const char* path) {
 #if defined(_MSC_VER)
   FILE* fp;
   if (fopen_s(&fp, path, "rb") != 0) fp = nullptr;
-  return FilePtr(fp, fclose);
+  return FilePtr(fp);
 #else
   // Open non-blocking and verify the target is a regular file before handing it
   // to stdio. Zone names are potentially attacker-controlled, and a plain
@@ -420,7 +424,7 @@ inline FilePtr FOpen(const char* path) {
     // Reason API (NSPrivacyAccessedAPICategoryFileTimestamp) scanner.
     // Security implications of skipping this check on Apple platforms:
     //   - FIFO hangs are mitigated by O_NONBLOCK
-    //   - Path traversal is handled by UnsafePath()
+    //   - Path traversal is handled by SafePath()
     //   - /usr/share/zoneinfo is a read-only system volume on iOS
     // On general POSIX operating systems, the check remains as
     // defense-in-depth.
@@ -433,11 +437,11 @@ inline FilePtr FOpen(const char* path) {
 #endif
     if (is_regular(fd)) {
       FILE* fp = fdopen(fd, "rb");
-      if (fp != nullptr) return FilePtr(fp, std::fclose);
+      if (fp != nullptr) return FilePtr(fp);
     }
     close(fd);
   }
-  return FilePtr(nullptr, std::fclose);
+  return nullptr;
 #endif
 }
 
@@ -451,17 +455,34 @@ inline bool IsPathSeparator(char c) {
 #endif
 }
 
-// Returns true if the zone name starting at pos contains an unsafe path.
-bool UnsafePath(const std::string& name, std::size_t pos) {
-  // Path traversal: a ".." component that is at the beginning or preceded
-  // by a separator, and at the end or followed by a separator.
-  for (auto i = pos; (i = name.find("..", i)) != std::string::npos; i += 2) {
-    if ((i == pos || IsPathSeparator(name[i - 1])) &&
-        (i == name.size() - 2 || IsPathSeparator(name[i + 2]))) {
-      return true;
-    }
+// Returns true if the zone name starting at pos is a safe, canonical path
+// (non-empty, no embedded NUL, no "." or ".." components, no redundant path
+// separators, and no trailing separator).
+bool SafePath(const std::string& name, std::size_t pos) {
+  if (pos >= name.size()) return false;
+
+  // Allow a single leading '/' for absolute paths (e.g., "/etc/localtime").
+  // Callers only treat '/' as absolute, so reject a leading '\' on Windows.
+  if (name[pos] == '/') {
+    ++pos;
+    if (pos == name.size()) return false;
   }
-  return false;
+
+  for (;;) {
+    std::size_t sep = pos;
+    while (sep != name.size() && !IsPathSeparator(name[sep])) {
+      if (name[sep] == '\0') return false;
+      ++sep;
+    }
+    const std::size_t len = sep - pos;
+    if (len == 0) return false;  // consecutive separators or leading '\'
+    if (len == 1 && name[pos] == '.') return false;
+    if (len == 2 && name[pos] == '.' && name[pos + 1] == '.') return false;
+    if (sep == name.size()) break;
+    if (sep + 1 == name.size()) return false;  // trailing separator
+    pos = sep + 1;
+  }
+  return true;
 }
 
 // A stdio(3)-backed implementation of ZoneInfoSource.
@@ -502,7 +523,7 @@ std::unique_ptr<ZoneInfoSource> FileZoneInfoSource::Open(
   const std::size_t pos = (name.compare(0, 5, "file:") == 0) ? 5 : 0;
 
   // Reject unsafe paths (e.g., "../../etc/passwd").
-  if (UnsafePath(name, pos)) {
+  if (!SafePath(name, pos)) {
     return nullptr;
   }
 
@@ -547,6 +568,11 @@ std::unique_ptr<ZoneInfoSource> AndroidZoneInfoSource::Open(
     const std::string& name) {
   // Use of the "file:" prefix is intended for testing purposes only.
   const std::size_t pos = (name.compare(0, 5, "file:") == 0) ? 5 : 0;
+
+  // Reject unsafe or non-canonical paths (e.g., embedded NUL bytes).
+  if (!SafePath(name, pos)) {
+    return nullptr;
+  }
 
   // See Android's libc/tzcode/bionic.cpp for additional information.
   for (const char* tzdata : {"/apex/com.android.tzdata/etc/tz/tzdata",
@@ -616,7 +642,7 @@ std::unique_ptr<ZoneInfoSource> FuchsiaZoneInfoSource::Open(
   const std::size_t pos = (name.compare(0, 5, "file:") == 0) ? 5 : 0;
 
   // Reject unsafe paths (e.g., "../../etc/passwd").
-  if (UnsafePath(name, pos)) {
+  if (!SafePath(name, pos)) {
     return nullptr;
   }
 
@@ -675,24 +701,15 @@ bool TimeZoneInfo::ResetToBuiltinUTC(const seconds& offset) {
   tt.is_dst = false;
   tt.abbr_index = 0;
 
-  // We temporarily add some redundant, contemporary (2015 through 2025)
-  // transitions for performance reasons.  See TimeZoneInfo::LocalTime().
-  // TODO: Fix the performance issue and remove the extra transitions.
+  // Ensure that there are transitions in both the first and second halves
+  // of the time line so that the signed difference between a civil_second
+  // and the civil_second of its previous transition is always representable,
+  // without overflow, in MakeTime().
   transitions_.clear();
-  transitions_.reserve(12);
+  transitions_.reserve(2);
   for (const std::int_fast64_t unix_time : {
            -(1LL << 59),  // a "first half" transition
-           1420070400LL,  // 2015-01-01T00:00:00+00:00
-           1451606400LL,  // 2016-01-01T00:00:00+00:00
-           1483228800LL,  // 2017-01-01T00:00:00+00:00
-           1514764800LL,  // 2018-01-01T00:00:00+00:00
-           1546300800LL,  // 2019-01-01T00:00:00+00:00
-           1577836800LL,  // 2020-01-01T00:00:00+00:00
-           1609459200LL,  // 2021-01-01T00:00:00+00:00
-           1640995200LL,  // 2022-01-01T00:00:00+00:00
-           1672531200LL,  // 2023-01-01T00:00:00+00:00
-           1704067200LL,  // 2024-01-01T00:00:00+00:00
-           1735689600LL,  // 2025-01-01T00:00:00+00:00
+           0LL,           // a "second half" transition
        }) {
     Transition& tr(*transitions_.emplace(transitions_.end()));
     tr.unix_time = unix_time;
@@ -850,7 +867,10 @@ bool TimeZoneInfo::Load(ZoneInfoSource* zip) {
     if (get_char(zip) != '\n')
       return false;
     for (int c = get_char(zip); c != '\n'; c = get_char(zip)) {
-      if (c == EOF)
+      // RFC 9636 says the TZ string "MUST NOT contain NUL octets", and
+      // ParsePosixSpec() reads the spec as a C string, so an embedded NUL
+      // would hide the rest of the rule rather than reject the data.
+      if (c == EOF || c == '\0')
         return false;
       future_spec_.push_back(static_cast<char>(c));
     }
@@ -962,21 +982,50 @@ std::unique_ptr<TimeZoneInfo> TimeZoneInfo::Make(const std::string& name) {
 // BreakTime() translation for a particular transition type.
 time_zone::absolute_lookup TimeZoneInfo::LocalTime(
     std::int_fast64_t unix_time, const TransitionType& tt) const {
-  // A civil time in "+offset" looks like (time+offset) in UTC.
-  // Note: We perform two additions in the civil_second domain to
-  // sidestep the chance of overflow in (unix_time + tt.utc_offset).
-  return {(civil_second() + unix_time) + tt.utc_offset,
-          tt.utc_offset, tt.is_dst, &abbreviations_[tt.abbr_index]};
-}
+  // Split unix_time into days and sub-day seconds before adding utc_offset to
+  // avoid signed overflow when unix_time is near seconds::min() or max().
+  std::int_fast64_t days = unix_time / kSecsPerDay;
+  std::int_fast64_t secs = (unix_time % kSecsPerDay) + tt.utc_offset;
+  while (secs < 0) {
+    secs += kSecsPerDay;
+    --days;
+  }
+  while (secs >= kSecsPerDay) {
+    secs -= kSecsPerDay;
+    ++days;
+  }
 
-// BreakTime() translation for a particular transition.
-time_zone::absolute_lookup TimeZoneInfo::LocalTime(
-    std::int_fast64_t unix_time, const Transition& tr) const {
-  const TransitionType& tt = transition_types_[tr.type_index];
-  // Note: (unix_time - tr.unix_time) will never overflow as we
-  // have ensured that there is always a "nearby" transition.
-  return {tr.civil_sec + (unix_time - tr.unix_time),  // TODO: Optimize.
-          tt.utc_offset, tt.is_dst, &abbreviations_[tt.abbr_index]};
+  const auto u_secs = static_cast<std::uint_least32_t>(secs);
+  const std::uint_least32_t hh = u_secs / 3600;
+  const std::uint_least32_t rem = u_secs % 3600;
+  const std::uint_least32_t mm = rem / 60;
+  const std::uint_least32_t ss = rem % 60;
+
+  // Convert days since 1970-01-01 to Y-M-D using Neri-Schneider's Euclidean
+  // affine algorithm, shifted by 730,692,600 400-year eras so the shifted day
+  // count is non-negative across the full 64-bit seconds range.
+  const std::int_fast64_t kEraShift = 730692600LL;
+  const std::int_fast64_t kDayShift = 719468LL + 146097LL * kEraShift;
+  const year_t kYearShift = 400LL * kEraShift;
+  const auto r0 = static_cast<std::uint_fast64_t>(days + kDayShift);
+  const std::uint_fast64_t n1 = 4 * r0 + 3;
+  const std::uint_fast64_t c = n1 / 146097U;
+  const auto u_c = static_cast<std::uint_least32_t>(n1 - 146097U * c) >> 2;
+  const std::uint_least32_t n2 = 4 * u_c + 3;
+  const std::uint_fast64_t p2 = std::uint_fast64_t{2939745} * n2;
+  const auto z2 = static_cast<std::uint_least32_t>(p2 >> 32);
+  const std::uint_least32_t doy =
+      (static_cast<std::uint_least32_t>(p2 & 0xffffffffU) / 2939745U) >> 2;
+  const std::uint_least32_t n3 = 2141U * doy + 197913U;
+  const std::uint_least32_t mp = n3 >> 16;
+  const std::uint_least32_t d = ((n3 & 0xffffU) / 2141U) + 1U;
+  const std::uint_least32_t j = doy >= 306U;
+  const year_t y =
+      static_cast<year_t>(100U * c + z2) - kYearShift + static_cast<year_t>(j);
+  const std::uint_least32_t m = j ? mp - 12U : mp;
+
+  return {civil_second(y, m, d, hh, mm, ss), tt.utc_offset, tt.is_dst,
+          &abbreviations_[tt.abbr_index]};
 }
 
 // MakeTime() translation with a conversion-preserving +N * 400-year shift.
@@ -1022,14 +1071,16 @@ time_zone::absolute_lookup TimeZoneInfo::BreakTime(
       al.cs = YearShift(al.cs, shift * 400);
       return al;
     }
-    return LocalTime(unix_time, transitions_[timecnt - 1]);
+    const auto type_index = transitions_[timecnt - 1].type_index;
+    return LocalTime(unix_time, transition_types_[type_index]);
   }
 
   const std::size_t hint = local_time_hint_.load(std::memory_order_relaxed);
   if (0 < hint && hint < timecnt) {
     if (transitions_[hint - 1].unix_time <= unix_time) {
       if (unix_time < transitions_[hint].unix_time) {
-        return LocalTime(unix_time, transitions_[hint - 1]);
+        const auto type_index = transitions_[hint - 1].type_index;
+        return LocalTime(unix_time, transition_types_[type_index]);
       }
     }
   }
@@ -1040,7 +1091,8 @@ time_zone::absolute_lookup TimeZoneInfo::BreakTime(
                                           Transition::ByUnixTime());
   local_time_hint_.store(static_cast<std::size_t>(tr - begin),
                          std::memory_order_relaxed);
-  return LocalTime(unix_time, *--tr);
+  const auto type_index = (--tr)->type_index;
+  return LocalTime(unix_time, transition_types_[type_index]);
 }
 
 time_zone::civil_lookup TimeZoneInfo::MakeTime(const civil_second& cs) const {
