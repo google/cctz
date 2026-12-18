@@ -141,7 +141,10 @@ TEST(Format, Basics) {
   EXPECT_EQ("%", cctz::format("%", tp, tz));
   EXPECT_EQ(" ", cctz::format(" ", tp, tz));
   EXPECT_EQ("%", cctz::format("%%", tp, tz));
+#if defined(__linux__) && defined(__GLIBC__)
+  // Depends upon strftime() behavior on "%E".
   EXPECT_EQ("%E", cctz::format("%E", tp, tz));
+#endif
   EXPECT_EQ("  ", cctz::format("  ", tp, tz));
   EXPECT_EQ("xxx", cctz::format("xxx", tp, tz));
   std::string big(128, 'x');

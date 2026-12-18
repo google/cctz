@@ -361,10 +361,12 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
     const char* start = cur;
     while (cur != end && *cur != '%') {
       if (*cur++ == '\0') {
-        if (pending != cur - 1) {
+        if (pending != start) {
           FormatTM(&result, std::string(pending, cur - 1), tm);
+          result.push_back('\0');
+        } else {
+          result.append(start, cur);
         }
-        result.push_back('\0');
         pending = start = cur;
       }
     }
@@ -373,7 +375,7 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
     if (pending != start) {
       FormatTM(&result, std::string(pending, cur), tm);
     } else if (cur != start) {
-      result.append(pending, cur);
+      result.append(start, cur);
     }
     pending = start = cur;
 
