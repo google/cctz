@@ -222,12 +222,14 @@ char* FormatOffset(char* ep, int offset, const char* mode) {
 
 // Formats a std::tm using strftime(3).
 void FormatTM(std::string* out, const std::string& fmt, const std::tm& tm) {
-  // We assume that 16 times the length of the format string will
-  // be sufficient to store the result.  The extreme case appears
-  // to be "%c" (2 chars), which, in the POSIX locale, produces
-  // "Thu Jan 1 00:00:00 1970" (24 chars).
+  // We know the format string contains at most one specifier, along
+  // with other ordinary characters, and that the extreme case for
+  // specifier expansion appears (at least for linux/glibc) to be "%c"
+  // in km_KH.UTF-8 at 172 bytes (D_T_FMT itself is 105 bytes).  So
+  // we add 172 to the format length (plus one for the NUL) so it is
+  // virtually certain the result fits.
   auto out_size = out->size();
-  auto buf_size = (16 * fmt.size()) + 1;
+  auto buf_size = 172 + fmt.size() + 1;
   out->resize(out_size + buf_size);
   auto len = strftime(&(*out)[out_size], buf_size, fmt.c_str(), &tm);
   out->resize(out_size + len);
@@ -338,7 +340,6 @@ const std::int_fast64_t kExp10[kDigits10_64 + 1] = {
 std::string format(const std::string& format, const time_point<seconds>& tp,
                    const detail::femtoseconds& fs, const time_zone& tz) {
   std::string result;
-  result.reserve(2 * format.size());  // A guess for the result size.
   const time_zone::absolute_lookup al = tz.lookup(tp);
   const std::tm tm = ToTM(al);
 
