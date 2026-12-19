@@ -15,7 +15,9 @@
 #include "cctz/time_zone.h"
 
 #include <chrono>
+#include <clocale>
 #include <cstdint>
+#include <ctime>
 #include <iomanip>
 #include <ratio>
 #include <sstream>
@@ -258,6 +260,62 @@ TEST(Format, LocaleSpecific) {
   TestFormatSpecifier(tp, tz, "%Ow", "4");  // 4=Thursday
   TestFormatSpecifier(tp, tz, "%OW", "00");
   TestFormatSpecifier(tp, tz, "%Oy", "70");
+#endif
+}
+
+TEST(Format, ExtremeConversions) {
+#if defined(__linux__) && defined(__GLIBC__) && !defined(__ANDROID__)
+  const char* current = std::setlocale(LC_TIME, nullptr);
+  ASSERT_NE(current, nullptr);
+  const auto saved_current = std::string(current);
+  char buf[1024];  // big enough for all cases below
+
+  // Use local_time_zone() to match localtime_r() and strftime().
+  // We cannot use utc_time_zone() and gmtime_r() because %c can
+  // include %Z, and perhaps %z, and using those with a struct tm
+  // produced by gmtime_r() is undefined.
+  const auto tz = local_time_zone();
+
+  // Verify that cctz::format() can handle conversions that expand to
+  // large multiples of their length by comparing output with strftime().
+  //
+  // Through experimentation, the conversion specifier that produces
+  // the longest result is %c in locale km_KH.UTF-8.  Its length also
+  // depends on the particular time because of month and weekday names
+  // (Thursdays in November being the longest), and the year.  It may
+  // also depend on the timezone, but we can't control that here.
+  if (std::setlocale(LC_TIME, "km_KH.UTF-8") != nullptr) {
+    const auto tp = convert(civil_second(2026, 11, 26, 12, 34, 56), tz);
+    const auto tt = chrono::system_clock::to_time_t(tp);
+    std::tm tm{};
+    std::tm* tmp = localtime_r(&tt, &tm);
+    ASSERT_NE(tmp, nullptr);
+
+    // Use %c a number of times to demonstrate that cctz::format()
+    // still produces a matching result even though it only makes
+    // allowance for the longest string from a single conversion.
+    std::string fmt = "%c%c%c%c%c";
+    const std::size_t len = std::strftime(buf, sizeof(buf), fmt.c_str(), tmp);
+    EXPECT_EQ(std::string(buf, len), cctz::format(fmt, tp, tz));
+    EXPECT_GE(len, 750);  // and expect something big
+  }
+
+  // Also verify that cctz::format() can handle conversions that produce
+  // nothing at all, for example, %p in de_DE.UTF-8.
+  if (std::setlocale(LC_TIME, "de_DE.UTF-8") != nullptr) {
+    const std::time_t tt = 0;
+    const auto tp = chrono::system_clock::from_time_t(tt);
+    std::tm tm{};
+    std::tm* tmp = localtime_r(&tt, &tm);
+    ASSERT_NE(tmp, nullptr);
+
+    std::string fmt = "%p";
+    const std::size_t len = std::strftime(buf, sizeof(buf), fmt.c_str(), tmp);
+    EXPECT_EQ(std::string(buf, len), cctz::format(fmt, tp, tz));
+    EXPECT_EQ(len, 0);  // and expect it is empty
+  }
+
+  ASSERT_NE(std::setlocale(LC_TIME, saved_current.c_str()), nullptr);
 #endif
 }
 
