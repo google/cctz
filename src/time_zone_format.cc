@@ -222,11 +222,12 @@ char* FormatOffset(char* ep, int offset, const char* mode) {
 
 // Formats a std::tm using strftime(3).
 void FormatTM(std::string* out, const std::string& fmt, const std::tm& tm) {
-  // We know the format string contains at most one specifier,
-  // along with other ordinary characters, and that the extreme
-  // case for specifier expansion appears to be "%c" in km_KH.UTF-8
-  // at 172 bytes (D_T_FMT itself is 105 bytes).  So we add 172 to
-  // the format length to guarantee that the result always fits.
+  // We know the format string contains at most one specifier, along
+  // with other ordinary characters, and that the extreme case for
+  // specifier expansion appears (at least for linux/glibc) to be "%c"
+  // in km_KH.UTF-8 at 172 bytes (D_T_FMT itself is 105 bytes).  So
+  // we add 172 to the format length (plus one for the NUL) so it is
+  // virtually certain the result fits.
   auto out_size = out->size();
   auto buf_size = 172 + fmt.size() + 1;
   out->resize(out_size + buf_size);
