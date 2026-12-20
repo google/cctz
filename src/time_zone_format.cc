@@ -42,6 +42,8 @@
 #include <ctime>
 #include <limits>
 #include <string>
+#include <type_traits>
+#include <utility>
 #if !HAS_STRPTIME
 #include <iomanip>
 #include <sstream>
@@ -154,27 +156,33 @@ const char kDigits[] = "0123456789";
 // to the caller of Format64() [and Format02d()/FormatOffset()] to ensure
 // that there is sufficient space before ep to hold the conversion.
 char* Format64(char* ep, int width, std::int_fast64_t v) {
+  using UInt = std::make_unsigned<std::int_fast64_t>::type;
   bool neg = false;
+  UInt u;
   if (v < 0) {
     --width;
     neg = true;
-    if (v == std::numeric_limits<std::int_fast64_t>::min()) {
-      // Avoid negating minimum value.
-      std::int_fast64_t last_digit = -(v % 10);
-      v /= 10;
-      if (last_digit < 0) {
-        ++v;
-        last_digit += 10;
-      }
-      --width;
-      *--ep = kDigits[last_digit];
-    }
-    v = -v;
+    // Avoid signed overflow when negating the minimum value.
+    u = static_cast<UInt>(-(v + 1)) + 1u;
+  } else {
+    u = static_cast<UInt>(v);
   }
-  do {
+  while (u >= 100) {
+    const unsigned r = static_cast<unsigned>(u % 100);
+    *--ep = kDigits[r % 10];
+    *--ep = kDigits[r / 10];
+    u /= 100;
+    width -= 2;
+  }
+  if (u >= 10) {
+    const unsigned r = static_cast<unsigned>(u);
+    *--ep = kDigits[r % 10];
+    *--ep = kDigits[r / 10];
+    width -= 2;
+  } else {
     --width;
-    *--ep = kDigits[v % 10];
-  } while (v /= 10);
+    *--ep = kDigits[static_cast<std::size_t>(u)];
+  }
   while (--width >= 0) *--ep = '0';  // zero pad
   if (neg) *--ep = '-';
   return ep;
@@ -182,8 +190,9 @@ char* Format64(char* ep, int width, std::int_fast64_t v) {
 
 // Formats [0 .. 99] as %02d.
 char* Format02d(char* ep, int v) {
-  *--ep = kDigits[v % 10];
-  *--ep = kDigits[(v / 10) % 10];
+  const unsigned u = static_cast<unsigned>(v);
+  *--ep = kDigits[u % 10];
+  *--ep = kDigits[(u / 10) % 10];
   return ep;
 }
 
@@ -219,6 +228,96 @@ char* FormatOffset(char* ep, int offset, const char* mode) {
   *--ep = sign;
   return ep;
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+#define CCTZ_FORMAT_COLD __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define CCTZ_FORMAT_COLD __declspec(noinline)
+#else
+#define CCTZ_FORMAT_COLD
+#endif
+
+// Small stack-backed output buffer avoiding repeated std::string growth checks
+// and reallocations for typical format() outputs. Outputs longer than the SSO
+// capacity allocate once in finish(), or spill to out_ on overflow / FormatTM.
+class FormatBuffer {
+ public:
+  FormatBuffer() = default;
+  FormatBuffer(const FormatBuffer&) = delete;
+  FormatBuffer& operator=(const FormatBuffer&) = delete;
+
+  void push_back(char ch) {
+    if (avail_ != 0) {
+      *pos_++ = ch;
+      --avail_;
+      return;
+    }
+    push_back_slow(ch);
+  }
+
+  void append(const char* data, std::size_t len) {
+    if (len == 0) return;
+    if (len <= avail_) {
+      char* dst = pos_;
+      pos_ += len;
+      avail_ -= len;
+      if (len <= 16) {
+        for (std::size_t i = 0; i < len; ++i) dst[i] = data[i];
+      } else {
+        std::memcpy(dst, data, len);
+      }
+      return;
+    }
+    append_slow(data, len);
+  }
+
+  void append(const char* first, const char* last) {
+    append(first, static_cast<std::size_t>(last - first));
+  }
+
+  void append(const char* str) { append(str, std::strlen(str)); }
+
+  std::string* spill() {
+    if (!spilled_) spill_to_out(0);
+    return &out_;
+  }
+
+  std::string finish() {
+    if (!spilled_) {
+      return std::string(buf_, static_cast<std::size_t>(pos_ - buf_));
+    }
+    return std::move(out_);
+  }
+
+ private:
+  void spill_to_out(std::size_t extra) {
+    const std::size_t used = static_cast<std::size_t>(pos_ - buf_);
+    if (extra != 0 && extra <= out_.max_size() - used) {
+      out_.reserve(used + extra);
+    }
+    if (used != 0) out_.assign(buf_, used);
+    avail_ = 0;
+    spilled_ = true;
+  }
+
+  CCTZ_FORMAT_COLD void push_back_slow(char ch) {
+    if (!spilled_) spill_to_out(1);
+    out_.push_back(ch);
+  }
+
+  CCTZ_FORMAT_COLD void append_slow(const char* data, std::size_t len) {
+    if (!spilled_) spill_to_out(len);
+    out_.append(data, len);
+  }
+
+  char buf_[256];
+  char* pos_ = buf_;
+  std::size_t avail_ = sizeof(buf_);
+  std::string out_{};
+  bool spilled_ = false;
+};
+
+#undef CCTZ_FORMAT_COLD
 
 // Formats a std::tm using strftime(3).
 void FormatTM(std::string* out, const std::string& fmt, const std::tm& tm) {
@@ -337,10 +436,30 @@ const std::int_fast64_t kExp10[kDigits10_64 + 1] = {
 // Requires that zero() <= fs < seconds(1).
 std::string format(const std::string& format, const time_point<seconds>& tp,
                    const detail::femtoseconds& fs, const time_zone& tz) {
-  std::string result;
-  result.reserve(2 * format.size());  // A guess for the result size.
+  if (format.empty()) return std::string();
+
+  const char* const begin = format.data();
+  const char* cur = begin;
+  const char* const end = begin + format.size();
+  if (*cur != '%') {
+    const char* pct = static_cast<const char*>(
+        std::memchr(cur + 1, '%', static_cast<std::size_t>(end - (cur + 1))));
+    if (pct == nullptr) return format;
+    cur = pct;
+  }
+
   const time_zone::absolute_lookup al = tz.lookup(tp);
-  const std::tm tm = ToTM(al);
+  FormatBuffer result;
+  if (cur != begin) result.append(begin, cur);
+  std::tm tm;
+  bool have_tm = false;
+  auto format_tm = [&](const char* first, const char* last) {
+    if (!have_tm) {
+      tm = ToTM(al);
+      have_tm = true;
+    }
+    FormatTM(result.spill(), std::string(first, last), tm);
+  };
 
   // Scratch buffer for internal conversions.
   char buf[6 + (kDigits10_64 + 2)];  // enough for longest conversion (%F)
@@ -351,139 +470,153 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
   //   [format.begin() ... pending) : already formatted into result
   //   [pending ... cur) : formatting pending, but no internal cases
   //   [cur ... format.end()) : unexamined
-  // Initially, everything is in the unexamined part.
-  const char* pending = format.data();
-  const char* cur = pending;
-  const char* const end = pending + format.size();
+  const char* pending = cur;
 
   while (cur != end) {  // while something is unexamined
     // Moves cur to the next percent sign.
-    const char* start = cur;
-    while (cur != end && *cur != '%') {
-      if (*cur++ == '\0') {
-        if (pending != start) {
-          FormatTM(&result, std::string(pending, cur - 1), tm);
-          result.push_back('\0');
+    if (pending == cur) {
+      // No unhandled specifier is pending, so copy ordinary text directly
+      // (including any embedded NUL bytes).
+      if (*cur != '%') {
+        if (cur + 1 == end || cur[1] == '%') {
+          result.push_back(*cur++);
         } else {
+          const char* const start = cur;
+          const char* pct = static_cast<const char*>(std::memchr(
+              cur + 2, '%', static_cast<std::size_t>(end - (cur + 2))));
+          cur = (pct != nullptr) ? pct : end;
           result.append(start, cur);
         }
-        pending = start = cur;
+        pending = cur;
+        if (cur == end) break;
       }
+    } else {
+      const char* scan_end = (end - cur > 16) ? cur + 16 : end;
+      while (cur != scan_end && *cur != '%' && *cur != '\0') ++cur;
+      if (cur != end && *cur != '%' && *cur != '\0') {
+        const char* pct = static_cast<const char*>(
+            std::memchr(cur, '%', static_cast<std::size_t>(end - cur)));
+        const char* stop = (pct != nullptr) ? pct : end;
+        const char* nul = static_cast<const char*>(
+            std::memchr(cur, '\0', static_cast<std::size_t>(stop - cur)));
+        cur = (nul != nullptr) ? nul : stop;
+      }
+      if (cur != end && *cur == '\0') {
+        format_tm(pending, cur);
+        result.push_back('\0');
+        pending = ++cur;
+        continue;
+      }
+      format_tm(pending, cur);
+      pending = cur;
+      if (cur == end) break;
     }
-
-    // Format any previously unhandled specifier, or copy out ordinary text.
-    if (pending != start) {
-      FormatTM(&result, std::string(pending, cur), tm);
-    } else if (cur != start) {
-      result.append(start, cur);
-    }
-    pending = start = cur;
 
     // Span the sequential percent signs.
-    const char* const percent = cur;
-    while (cur != end && *cur == '%') ++cur;
-
-    // If the new pending text is all percents, copy out one
-    // percent for every matched pair, then skip those pairs.
-    if (cur != start && pending == start) {
-      std::size_t escaped = static_cast<std::size_t>(cur - pending) / 2;
+    if (cur + 1 != end && cur[1] != '%') {
+      ++cur;
+    } else {
+      while (cur != end && *cur == '%') ++cur;
+      // Copy out one percent for every matched pair, then skip those pairs.
+      const std::size_t escaped = static_cast<std::size_t>(cur - pending) / 2;
       result.append(pending, escaped);
       pending += escaped * 2;
       // Also copy out a single trailing percent.
       if (pending != cur && cur == end) {
         result.push_back(*pending++);
       }
+      // Loop unless an unescaped percent remains before a specifier.
+      if (pending == cur) continue;
     }
 
-    // Loop unless we have an unescaped percent.
-    if (cur == end || (cur - percent) % 2 == 0) continue;
-
     // Simple specifiers that we handle ourselves.
-    if (*cur == '\0' || strchr("YmdeFUuWwHMSTzZs%", *cur)) {
-      switch (*cur) {
-        case '\0':
-          // Because we allow NULs in the format string, we must give
-          // some meaning to the "%\0" specifier.  We choose the common
-          // (but undefined) strftime() behavior of echoing unknown
-          // specifiers.
-          result.push_back('%');
-          result.push_back('\0');
-          break;
-        case 'Y':
-          // This avoids the tm.tm_year overflow problem for %Y, however
-          // tm.tm_year will still be used by other specifiers like %D.
-          bp = Format64(ep, 0, al.cs.year());
-          result.append(bp, ep);
-          break;
-        case 'm':
-          bp = Format02d(ep, al.cs.month());
-          result.append(bp, ep);
-          break;
-        case 'd':
-        case 'e':
-          bp = Format02d(ep, al.cs.day());
-          if (*cur == 'e' && *bp == '0') *bp = ' ';  // for Windows
-          result.append(bp, ep);
-          break;
-        case 'F':
-          bp = Format02d(ep, al.cs.day());
-          *--bp = '-';
-          bp = Format02d(bp, al.cs.month());
-          *--bp = '-';
-          bp = Format64(bp, 0, al.cs.year());
-          result.append(bp, ep);
-          break;
-        case 'U':
-          bp = Format02d(ep, ToWeek(civil_day(al.cs), weekday::sunday));
-          result.append(bp, ep);
-          break;
-        case 'u':
-          bp = Format64(ep, 0, tm.tm_wday ? tm.tm_wday : 7);
-          result.append(bp, ep);
-          break;
-        case 'W':
-          bp = Format02d(ep, ToWeek(civil_day(al.cs), weekday::monday));
-          result.append(bp, ep);
-          break;
-        case 'w':
-          bp = Format64(ep, 0, tm.tm_wday);
-          result.append(bp, ep);
-          break;
-        case 'H':
-          bp = Format02d(ep, al.cs.hour());
-          result.append(bp, ep);
-          break;
-        case 'M':
-          bp = Format02d(ep, al.cs.minute());
-          result.append(bp, ep);
-          break;
-        case 'S':
-          bp = Format02d(ep, al.cs.second());
-          result.append(bp, ep);
-          break;
-        case 'T':
-          bp = Format02d(ep, al.cs.second());
-          *--bp = ':';
-          bp = Format02d(bp, al.cs.minute());
-          *--bp = ':';
-          bp = Format02d(bp, al.cs.hour());
-          result.append(bp, ep);
-          break;
-        case 'z':
-          bp = FormatOffset(ep, al.offset, "");
-          result.append(bp, ep);
-          break;
-        case 'Z':
-          result.append(al.abbr);
-          break;
-        case 's':
-          bp = Format64(ep, 0, ToUnixSeconds(tp));
-          result.append(bp, ep);
-          break;
-        case '%':
-          result.push_back('%');
-          break;
+    bool handled = true;
+    switch (*cur) {
+      case '\0':
+        // Because we allow NULs in the format string, we must give
+        // some meaning to the "%\0" specifier.  We choose the common
+        // (but undefined) strftime() behavior of echoing unknown
+        // specifiers.
+        result.push_back('%');
+        result.push_back('\0');
+        break;
+      case 'Y':
+        // This avoids the tm.tm_year overflow problem for %Y, however
+        // tm.tm_year will still be used by other specifiers like %D.
+        bp = Format64(ep, 0, al.cs.year());
+        result.append(bp, ep);
+        break;
+      case 'm':
+        bp = Format02d(ep, al.cs.month());
+        result.append(bp, ep);
+        break;
+      case 'd':
+      case 'e':
+        bp = Format02d(ep, al.cs.day());
+        if (*cur == 'e' && *bp == '0') *bp = ' ';  // for Windows
+        result.append(bp, ep);
+        break;
+      case 'F':
+        bp = Format02d(ep, al.cs.day());
+        *--bp = '-';
+        bp = Format02d(bp, al.cs.month());
+        *--bp = '-';
+        bp = Format64(bp, 0, al.cs.year());
+        result.append(bp, ep);
+        break;
+      case 'U':
+        bp = Format02d(ep, ToWeek(civil_day(al.cs), weekday::sunday));
+        result.append(bp, ep);
+        break;
+      case 'u': {
+        const int wday = have_tm ? tm.tm_wday : ToTmWday(get_weekday(al.cs));
+        result.push_back(kDigits[wday ? wday : 7]);
+        break;
       }
+      case 'W':
+        bp = Format02d(ep, ToWeek(civil_day(al.cs), weekday::monday));
+        result.append(bp, ep);
+        break;
+      case 'w':
+        result.push_back(
+            kDigits[have_tm ? tm.tm_wday : ToTmWday(get_weekday(al.cs))]);
+        break;
+      case 'H':
+        bp = Format02d(ep, al.cs.hour());
+        result.append(bp, ep);
+        break;
+      case 'M':
+        bp = Format02d(ep, al.cs.minute());
+        result.append(bp, ep);
+        break;
+      case 'S':
+        bp = Format02d(ep, al.cs.second());
+        result.append(bp, ep);
+        break;
+      case 'T':
+        bp = Format02d(ep, al.cs.second());
+        *--bp = ':';
+        bp = Format02d(bp, al.cs.minute());
+        *--bp = ':';
+        bp = Format02d(bp, al.cs.hour());
+        result.append(bp, ep);
+        break;
+      case 'z':
+        bp = FormatOffset(ep, al.offset, "");
+        result.append(bp, ep);
+        break;
+      case 'Z':
+        result.append(al.abbr);
+        break;
+      case 's':
+        bp = Format64(ep, 0, ToUnixSeconds(tp));
+        result.append(bp, ep);
+        break;
+      default:
+        handled = false;
+        break;
+    }
+    if (handled) {
       pending = ++cur;
       continue;
     }
@@ -523,7 +656,7 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
     // Format our extensions.
     if (*cur == 'T') {
       // Formats %ET.
-      result.append("T");
+      result.push_back('T');
       pending = ++cur;
     } else if (*cur == 'z') {
       // Formats %Ez.
@@ -537,10 +670,26 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
       pending = cur += 2;
     } else if (*cur == '*' && cur + 1 != end &&
                (*(cur + 1) == 'S' || *(cur + 1) == 'f')) {
-      // Formats %E*S or %E*F.
+      // Formats %E*S or %E*f.
       char* cp = ep;
-      bp = Format64(cp, 15, fs.count());
-      while (cp != bp && cp[-1] == '0') --cp;
+      const std::int_fast64_t count = fs.count();
+      if (count == 0) {
+        bp = cp;
+      } else {
+        int digits = 15;
+        std::int_fast64_t f = count;
+        if (f > 0 && f % 1000000 == 0) {
+          // Peel trailing zero groups so ns/us/ms values skip extra digits.
+          f /= 1000000;
+          digits = 9;
+          while (digits > 3 && f % 1000 == 0) {
+            f /= 1000;
+            digits -= 3;
+          }
+        }
+        bp = Format64(cp, digits, f);
+        while (cp != bp && cp[-1] == '0') --cp;
+      }
       switch (*(cur + 1)) {
         case 'S':
           if (cp != bp) *--bp = '.';
@@ -560,30 +709,35 @@ std::string format(const std::string& format, const time_point<seconds>& tp,
     } else if (isdigit(*cur)) {
       // Possibly found %E#S or %E#f.
       int n = 0;
-      if (const char* np = ParseInt(cur, 0, 0, 1024, &n)) {
-        if (*np == 'S' || *np == 'f') {
-          // Formats %E#S or %E#f.
-          bp = ep;
-          if (n > 0) {
-            if (n > kDigits10_64) n = kDigits10_64;
-            bp = Format64(bp, n, (n > 15) ? fs.count() * kExp10[n - 15]
-                                          : fs.count() / kExp10[15 - n]);
-            if (*np == 'S') *--bp = '.';
-          }
-          if (*np == 'S') bp = Format02d(bp, al.cs.second());
-          result.append(bp, ep);
-          pending = cur = ++np;
+      const char* np = cur;
+      while (np != end && *np >= '0' && *np <= '9') {
+        n = n * 10 + (*np - '0');
+        if (n > 1024) break;
+        ++np;
+      }
+      if (n <= 1024 && np != end && (*np == 'S' || *np == 'f')) {
+        // Formats %E#S or %E#f.
+        bp = ep;
+        if (n > 0) {
+          if (n > kDigits10_64) n = kDigits10_64;
+          bp = Format64(bp, n,
+                        (n > 15) ? fs.count() * kExp10[n - 15]
+                                 : fs.count() / kExp10[15 - n]);
+          if (*np == 'S') *--bp = '.';
         }
+        if (*np == 'S') bp = Format02d(bp, al.cs.second());
+        result.append(bp, ep);
+        pending = cur = ++np;
       }
     }
   }
 
   // Formats any remaining data.
   if (pending != end) {
-    FormatTM(&result, std::string(pending, end), tm);
+    format_tm(pending, end);
   }
 
-  return result;
+  return result.finish();
 }
 
 namespace {

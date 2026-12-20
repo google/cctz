@@ -15,6 +15,7 @@
 #include "cctz/time_zone.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <iomanip>
 #include <ratio>
@@ -757,6 +758,117 @@ TEST(Format, NULsInFormatString) {
   std::string percent_O_nul("abc%O\0xyz", 9);
   EXPECT_EQ(percent_O_nul, cctz::format(percent_O_nul, tp, tz));
 #endif
+}
+
+TEST(Format, BufferSpillAndBoundaries) {
+  const time_zone utc = utc_time_zone();
+  const time_point<cctz::seconds> tp =
+      convert(civil_second(2026, 12, 20, 9, 8, 7), utc);
+
+  // Exact and overflowing boundaries around the 256-byte internal stack buffer.
+  const std::size_t kBoundaries[] = {252, 253, 254, 255, 256, 257, 300};
+  for (std::size_t n : kBoundaries) {
+    const std::string pad(n, 'x');
+    EXPECT_EQ(pad, cctz::format(pad, tp, utc)) << "n=" << n;
+    EXPECT_EQ(pad + "2026", cctz::format(pad + "%Y", tp, utc)) << "n=" << n;
+    EXPECT_EQ(pad + "07", cctz::format(pad + "%S", tp, utc)) << "n=" << n;
+    EXPECT_EQ(pad + "Sun", cctz::format(pad + "%a", tp, utc)) << "n=" << n;
+    EXPECT_EQ(pad + "Sun2026", cctz::format(pad + "%a%Y", tp, utc))
+        << "n=" << n;
+  }
+  // Spill via push_back() at exact avail_ == 0, zero-length specifier at 256B,
+  // and "%\0" crossing 256B.
+  EXPECT_EQ(std::string(254, 'x') + "07!",
+            cctz::format(std::string(254, 'x') + "%S!", tp, utc));
+  EXPECT_EQ(std::string(256, 'x'),
+            cctz::format(std::string(256, 'x') + "%E0f", tp, utc));
+  EXPECT_EQ(
+      std::string(255, 'x') + std::string("%\0", 2),
+      cctz::format(std::string(255, 'x') + std::string("%\0", 2), tp, utc));
+
+  // Long run of escaped percents crossing the 256-byte buffer.
+  EXPECT_EQ(std::string(260, '%'),
+            cctz::format(std::string(520, '%'), tp, utc));
+  EXPECT_EQ(std::string(261, '%'),
+            cctz::format(std::string(521, '%'), tp, utc));
+
+  // Multiple %F conversions overflowing the stack buffer mid-format.
+  std::string rep_fmt;
+  std::string rep_exp;
+  for (int i = 0; i < 30; ++i) {
+    rep_fmt += "%F ";
+    rep_exp += "2026-12-20 ";
+  }
+  EXPECT_EQ(rep_exp, cctz::format(rep_fmt, tp, utc));
+
+  // Embedded NUL before the first conversion specifier, and >16-byte runs
+  // after a strftime() fallback crossing the memchr scan threshold.
+  EXPECT_EQ(std::string("a\0b2026\0c", 9),
+            cctz::format(std::string("a\0b%Y\0c", 7), tp, utc));
+  const std::string long_lit(24, 'q');
+  EXPECT_EQ("Sun" + long_lit + "2026",
+            cctz::format("%a" + long_lit + "%Y", tp, utc));
+  EXPECT_EQ(
+      std::string("Sun") + long_lit + std::string("\0tail2026", 9),
+      cctz::format("%a" + long_lit + std::string("\0tail%Y", 7), tp, utc));
+}
+
+TEST(Format, WeekdayDirectSpecifiers) {
+  const time_zone utc = utc_time_zone();
+  const time_point<cctz::seconds> tp =
+      convert(civil_second(2026, 12, 20, 9, 8, 7), utc);  // Sunday
+  for (int d = 0; d < 7; ++d) {
+    const auto day_tp = tp + chrono::hours(24 * d);
+    EXPECT_EQ(std::to_string(d == 0 ? 7 : d), cctz::format("%u", day_tp, utc))
+        << "d=" << d;
+    EXPECT_EQ(std::to_string(d), cctz::format("%w", day_tp, utc)) << "d=" << d;
+    // Also exercise the have_tm == true path after a strftime() fallback.
+    EXPECT_EQ(cctz::format("%a", day_tp, utc) + std::to_string(d == 0 ? 7 : d) +
+                  std::to_string(d),
+              cctz::format("%a%u%w", day_tp, utc))
+        << "d=" << d;
+  }
+}
+
+TEST(Format, ExtendedSubsecondEdgeCases) {
+  const time_zone utc = utc_time_zone();
+  const time_point<cctz::seconds> tp =
+      convert(civil_second(2026, 12, 20, 9, 8, 7), utc);
+  const auto zero_fs = detail::femtoseconds::zero();
+  const detail::femtoseconds sub(123456789012345);
+
+  EXPECT_EQ("07.123", detail::format("%E00000000000000000003S", tp, sub, utc));
+  EXPECT_EQ("07.123456789012345000", detail::format("%E18S", tp, sub, utc));
+  EXPECT_EQ("07.123456789012345000", detail::format("%E1024S", tp, sub, utc));
+  EXPECT_EQ("000000000000000000", detail::format("%E18f", tp, zero_fs, utc));
+  EXPECT_EQ(
+      "07.123",
+      detail::format("%E*S", tp, detail::femtoseconds(123000000000000), utc));
+  EXPECT_EQ("07.5", detail::format("%E*S", tp,
+                                   detail::femtoseconds(500000000000000), utc));
+  EXPECT_EQ("07.00000000025",
+            detail::format("%E*S", tp, detail::femtoseconds(250000), utc));
+  EXPECT_EQ(
+      "123456",
+      detail::format("%E*f", tp, detail::femtoseconds(123456000000000), utc));
+  EXPECT_EQ(
+      "123456789",
+      detail::format("%E*f", tp, detail::femtoseconds(123456789000000), utc));
+#if defined(__linux__) && defined(__GLIBC__)
+  EXPECT_EQ("%E1025S", detail::format("%E1025S", tp, sub, utc));
+  EXPECT_EQ("%E2026", detail::format("%E%Y", tp, zero_fs, utc));
+#endif
+}
+
+TEST(Format, ExtremeEpochSeconds) {
+  const time_zone utc = utc_time_zone();
+  const auto zero_fs = detail::femtoseconds::zero();
+  const auto min_sec = time_point<cctz::seconds>::min();
+  const auto max_sec = time_point<cctz::seconds>::max();
+  EXPECT_EQ(std::to_string(min_sec.time_since_epoch().count()),
+            detail::format("%s", min_sec, zero_fs, utc));
+  EXPECT_EQ(std::to_string(max_sec.time_since_epoch().count()),
+            detail::format("%s", max_sec, zero_fs, utc));
 }
 
 //
