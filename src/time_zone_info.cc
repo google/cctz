@@ -420,9 +420,7 @@ inline FilePtr FOpen(const char* path) {
 #ifndef O_BINARY
 #define O_BINARY 0
 #endif
-  // MinGW's open() gives a text-mode descriptor unless told otherwise, and
-  // the "b" passed to fdopen() below doesn't change that.
-  const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_BINARY);
+  const int fd = open(path, O_RDONLY | O_BINARY | O_NONBLOCK | O_CLOEXEC);
   if (fd >= 0) {
 #if defined(__APPLE__)
     // On Apple platforms, avoid fstat() to prevent triggering Apple's Required
