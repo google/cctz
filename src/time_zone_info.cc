@@ -417,7 +417,10 @@ inline FilePtr FOpen(const char* path) {
 #ifndef O_NONBLOCK
 #define O_NONBLOCK 0
 #endif
-  const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
+  const int fd = open(path, O_RDONLY | O_BINARY | O_NONBLOCK | O_CLOEXEC);
   if (fd >= 0) {
 #if defined(__APPLE__)
     // On Apple platforms, avoid fstat() to prevent triggering Apple's Required
