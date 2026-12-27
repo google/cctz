@@ -271,10 +271,11 @@ TEST(Format, ZoneFromStrftime) {
 
   TestFormatSpecifier(tp, tz, "%Z", "-0930");
 #if defined(__GLIBC__)
-  TestFormatSpecifier(tp, tz, "%^Z", "-0930");
+  TestFormatSpecifier(tp, tz, "%^Z", "-0930");  // locale specific
   TestFormatSpecifier(tp, tz, "%-z", "-930");
 #elif defined(__APPLE__)
-  TestFormatSpecifier(tp, tz, "%+", "Wed Dec 31 14:30:00 -0930 1969");
+  TestFormatSpecifier(tp, tz, "%+",  // locale specific
+                      "Wed Dec 31 14:30:00 -0930 1969");
 #endif
 }
 
