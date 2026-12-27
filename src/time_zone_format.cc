@@ -118,6 +118,17 @@ weekday FromTmWday(int tm_wday) {
   return weekday::sunday; /*NOTREACHED*/
 }
 
+// Sets the struct std::tm extension fields, on platforms that have them, as
+// strftime() may otherwise use the local time zone (e.g., when %c has a %Z).
+template <typename T>
+auto SetTmZone(const time_zone::absolute_lookup& al, T* tm, int)
+    -> decltype(tm->tm_gmtoff, tm->tm_zone, void()) {
+  tm->tm_gmtoff = al.offset;
+  tm->tm_zone = const_cast<char*>(al.abbr);  // not const on all platforms
+}
+template <typename T>
+void SetTmZone(const time_zone::absolute_lookup&, T*, ...) {}
+
 std::tm ToTM(const time_zone::absolute_lookup& al) {
   std::tm tm{};
   tm.tm_sec = al.cs.second();
@@ -138,6 +149,7 @@ std::tm ToTM(const time_zone::absolute_lookup& al) {
   tm.tm_wday = ToTmWday(get_weekday(al.cs));
   tm.tm_yday = get_yearday(al.cs) - 1;
   tm.tm_isdst = al.is_dst ? 1 : 0;
+  SetTmZone(al, &tm, 0);
   return tm;
 }
 

@@ -261,6 +261,23 @@ TEST(Format, LocaleSpecific) {
 #endif
 }
 
+TEST(Format, ZoneFromStrftime) {
+  // The conversions we leave to strftime() can include the time zone, as %c
+  // does in some locales. That must be the zone we were given, not the local
+  // one, so use an offset that is unlikely to be local.
+  const time_zone tz =
+      fixed_time_zone(-(chrono::hours(9) + chrono::minutes(30)));
+  const auto tp = chrono::system_clock::from_time_t(0);
+
+  TestFormatSpecifier(tp, tz, "%Z", "-0930");
+#if defined(__GLIBC__)
+  TestFormatSpecifier(tp, tz, "%^Z", "-0930");
+  TestFormatSpecifier(tp, tz, "%-z", "-930");
+#elif defined(__APPLE__)
+  TestFormatSpecifier(tp, tz, "%+", "Wed Dec 31 14:30:00 -0930 1969");
+#endif
+}
+
 TEST(Format, Escaping) {
   const time_zone tz = utc_time_zone();
   auto tp = chrono::system_clock::from_time_t(0);
