@@ -153,20 +153,25 @@ struct Header {            // counts of:
   std::size_t DataLength(std::size_t time_len) const;
 };
 
-// Builds the in-memory header using the raw bytes from the file.
+// Builds the in-memory header using the raw bytes from the file. The
+// counts are bounded here, for every header and not just the last one,
+// because DataLength() turns them into a byte count: left unbounded that
+// product can exceed what a std::size_t holds, and it can exceed what the
+// long taken by the std::fseek() behind ZoneInfoSource::Skip() addresses.
+// tz/localtime.c:tzloadbody() applies these same limits to each header.
 bool Header::Build(const tzhead& tzh) {
   std::int_fast32_t v;
-  if ((v = Decode32(tzh.tzh_timecnt)) < 0) return false;
+  if ((v = Decode32(tzh.tzh_timecnt)) < 0 || v > TZ_MAX_TIMES) return false;
   timecnt = static_cast<std::size_t>(v);
-  if ((v = Decode32(tzh.tzh_typecnt)) < 0) return false;
+  if ((v = Decode32(tzh.tzh_typecnt)) < 0 || v > TZ_MAX_TYPES) return false;
   typecnt = static_cast<std::size_t>(v);
-  if ((v = Decode32(tzh.tzh_charcnt)) < 0) return false;
+  if ((v = Decode32(tzh.tzh_charcnt)) < 0 || v > TZ_MAX_CHARS) return false;
   charcnt = static_cast<std::size_t>(v);
-  if ((v = Decode32(tzh.tzh_leapcnt)) < 0) return false;
+  if ((v = Decode32(tzh.tzh_leapcnt)) < 0 || v > TZ_MAX_LEAPS) return false;
   leapcnt = static_cast<std::size_t>(v);
-  if ((v = Decode32(tzh.tzh_ttisstdcnt)) < 0) return false;
+  if ((v = Decode32(tzh.tzh_ttisstdcnt)) < 0 || v > TZ_MAX_TYPES) return false;
   ttisstdcnt = static_cast<std::size_t>(v);
-  if ((v = Decode32(tzh.tzh_ttisutcnt)) < 0) return false;
+  if ((v = Decode32(tzh.tzh_ttisutcnt)) < 0 || v > TZ_MAX_TYPES) return false;
   ttisutcnt = static_cast<std::size_t>(v);
   return true;
 }
@@ -771,16 +776,9 @@ bool TimeZoneInfo::Load(ZoneInfoSource* zip) {
   if (hdr.ttisutcnt != 0 && hdr.ttisutcnt != hdr.typecnt)
     return false;
 
-  // Bound the header counts before sizing tbuf so that a hostile TZif blob
-  // cannot force a very large zero-filled allocation from a tiny input.
-  if (hdr.timecnt > TZ_MAX_TIMES)
-    return false;
-  if (hdr.typecnt > TZ_MAX_TYPES)
-    return false;
-  if (hdr.charcnt > TZ_MAX_CHARS)
-    return false;
-
-  // Read the data into a local buffer.
+  // Read the data into a local buffer. Header::Build() has bounded the
+  // counts, so a hostile TZif blob cannot force a very large zero-filled
+  // allocation from a tiny input.
   std::size_t len = hdr.DataLength(time_len);
   std::vector<char> tbuf(len);
   if (zip->Read(tbuf.data(), len) != len)
