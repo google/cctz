@@ -1064,9 +1064,12 @@ class StringZoneInfoSource : public ZoneInfoSource {
 // Constructs a minimal TZif2 string with a single 64-bit transition
 // at the given transition time and a future POSIX rule. The abbreviation
 // area holds abbr verbatim, so a valid file's abbr must include the
-// trailing '\0' (e.g., std::string{"EST", 4}).
+// trailing '\0' (e.g., std::string{"EST", 4}). v1_timecnt is the number
+// of transitions claimed by, and padded into, the version-1 data block,
+// which a reader is expected to skip over.
 std::string MakeTZif(std::int_fast64_t unix_time, std::int_fast32_t utc_offset,
-                     const std::string& abbr, const std::string& future_spec) {
+                     const std::string& abbr, const std::string& future_spec,
+                     std::int_fast32_t v1_timecnt = 0) {
   std::string s;
   auto append32 = [&s](std::int_fast32_t v) {
     const std::int_fast32_t s32max = 0x7fffffff;
@@ -1104,11 +1107,12 @@ std::string MakeTZif(std::int_fast64_t unix_time, std::int_fast32_t utc_offset,
   append32(0);         // tzh_ttisutcnt
   append32(0);         // tzh_ttisstdcnt
   append32(0);         // tzh_leapcnt
-  append32(0);         // tzh_timecnt (0 32-bit transitions)
+  append32(v1_timecnt);  // tzh_timecnt (32-bit transitions)
   append32(1);         // tzh_typecnt (1 ttinfo record)
   append32(static_cast<std::int_fast32_t>(charcnt));  // tzh_charcnt
 
   // 32-bit data block
+  s.append(static_cast<std::size_t>(5 * v1_timecnt), '\0');  // trans + types
   append32(utc_offset);  // tt_utoff
   s.push_back(0);        // tt_isdst (standard time)
   s.push_back(0);        // tt_desigidx
@@ -1210,6 +1214,15 @@ std::unique_ptr<ZoneInfoSource> TestZoneInfoSourceFactory(
         MakeTZif(0, 7 * 3600, std::string{"+07", 4},
                  std::string{"<+07>-7\0<+08>-8,M3.2.0,M11.1.0", 30}));
   }
+  if (name == "test:VersionOneHeaderCounts") {
+    // The version-1 header claims more transitions than tzfile.h allows.
+    // Its counts are only used to skip the version-1 data block, but the
+    // byte count they form still has to stay representable, so the reader
+    // must bound them the way it bounds the version-2 header's counts.
+    return make_unique<StringZoneInfoSource>(
+        MakeTZif(0, -5 * 3600, std::string{"EST", 4}, "EST5EDT,M3.2.0,M11.1.0",
+                 TZ_MAX_TIMES + 1));
+  }
   if (name == "test:MinUtcOffset") {
     // The minimum 32-bit UTC offset is far outside the (-25h < utoff < 26h)
     // range RFC 9636 allows, and is the one offset whose negation overflows
@@ -1305,6 +1318,14 @@ TEST_F(TZifTest, ExtendedLargeOffset) {
 TEST_F(TZifTest, MinUtcOffset) {
   time_zone tz;
   EXPECT_FALSE(load_time_zone("test:MinUtcOffset", &tz));
+}
+
+// The counts in a version-1 header are only used to compute how much of
+// the file to skip, but that byte count has to remain representable, so
+// the tzfile.h limits apply to every header rather than just the last.
+TEST_F(TZifTest, VersionOneHeaderCounts) {
+  time_zone tz;
+  EXPECT_FALSE(load_time_zone("test:VersionOneHeaderCounts", &tz));
 }
 
 // RFC 9636 says the footer's TZ string "MUST NOT contain NUL octets", and
